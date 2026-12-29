@@ -1,3 +1,5 @@
+import { signOut } from 'firebase/auth';
+import { auth, db } from './firebase';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useRef } from 'react';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
@@ -156,11 +158,19 @@ export default function App() {
   const [editingCatName, setEditingCatName] = useState('');
   const [editingSub, setEditingSub] = useState(null); // { catId, oldName, newName }
 
-    const isRemoteUpdate = useRef(false);
+     const isRemoteUpdate = useRef(false);
   const hasLoadedInitial = useRef(false);
 
-  // 1. Écoute en temps réel Firestore (synchronisation + mode hors ligne)
+  // 1. Écoute en temps réel Firestore (sans écraser le rôle local de l'appareil)
   useEffect(() => {
+    try {
+      const savedLocal = localStorage.getItem(STORAGE_KEY);
+      if (savedLocal) {
+        const parsedLocal = JSON.parse(savedLocal);
+        if (parsedLocal.role) setRole(parsedLocal.role);
+      }
+    } catch (e) {}
+
     const budgetDocRef = doc(db, 'foyer', 'budget_principal');
 
     const unsubscribe = onSnapshot(budgetDocRef, (snapshot) => {
@@ -168,7 +178,6 @@ export default function App() {
         const data = snapshot.data();
         isRemoteUpdate.current = true;
 
-        if (data.role) setRole(data.role);
         if (data.spouseEmail !== undefined) setSpouseEmail(data.spouseEmail);
         if (Array.isArray(data.categories) && data.categories.length > 0) {
           setCategories(data.categories);
@@ -179,10 +188,10 @@ export default function App() {
         if (Array.isArray(data.expenses)) setExpenses(data.expenses);
         if (Array.isArray(data.transfers)) setTransfers(data.transfers);
 
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        const currentLocalRole = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}').role;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...data, role: currentLocalRole || role }));
         hasLoadedInitial.current = true;
       } else {
-        // Si Firestore est encore vide, on importe vos données déjà enregistrées sur le téléphone
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw) {
@@ -195,7 +204,8 @@ export default function App() {
             if (parsed.budgets) setBudgets(parsed.budgets);
             if (Array.isArray(parsed.expenses)) setExpenses(parsed.expenses);
             if (Array.isArray(parsed.transfers)) setTransfers(parsed.transfers);
-            setDoc(budgetDocRef, parsed, { merge: true });
+            const { role: _ignoredRole, ...syncData } = parsed;
+            setDoc(budgetDocRef, syncData, { merge: true });
           }
         } catch (e) {
           console.error('Erreur migration locale:', e);
@@ -207,17 +217,11 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // 2. Sauvegarde automatique vers Firestore (fonctionne même sans connexion internet)
+  // 2. Sauvegarde automatique vers Firestore (données partagées) + localStorage (rôle local)
   useEffect(() => {
     if (!hasLoadedInitial.current) return;
 
-    if (isRemoteUpdate.current) {
-      isRemoteUpdate.current = false;
-      return;
-    }
-
-    const payload = {
-      role,
+    const sharedPayload = {
       spouseEmail,
       categories,
       budgets,
@@ -227,13 +231,22 @@ export default function App() {
     };
 
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...sharedPayload, role }));
+
+      if (isRemoteUpdate.current) {
+        isRemoteUpdate.current = false;
+        return;
+      }
+
       const budgetDocRef = doc(db, 'foyer', 'budget_principal');
-      setDoc(budgetDocRef, payload, { merge: true }).catch((err) => {
+      setDoc(budgetDocRef, sharedPayload, { merge: true }).catch((err) => {
         console.error('Erreur synchronisation Firestore:', err);
       });
     } catch (e) {
       console.error('Erreur sauvegarde:', e);
+    }
+  }, [role, spouseEmail, categories, budgets, expenses, transfers]);
+
     }
   }, [role, spouseEmail, categories, budgets, expenses, transfers]);
 
@@ -1840,7 +1853,20 @@ export default function App() {
                 ))}
               </div>
             </div>
-          </div>
+                {/* Bouton de déconnexion sécurisée */}
+      <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-2">
+        <p className="text-xs text-slate-500">
+          Kaonty mifandray : <span className="font-medium text-slate-700">{auth.currentUser?.email}</span>
+        </p>
+        <button
+          type="button"
+          onClick={() => signOut(auth)}
+          className="w-full py-2.5 px-4 bg-red-50 hover:bg-red-100 text-red-600 font-medium rounded-xl text-sm flex items-center justify-center gap-2 transition"
+        >
+          Hivoaka amin'ny kaonty (Se déconnecter)
+        </button>
+      </div>
+</div>
         )}
       </main>
 
