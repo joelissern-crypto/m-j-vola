@@ -156,44 +156,86 @@ export default function App() {
   const [editingCatName, setEditingCatName] = useState('');
   const [editingSub, setEditingSub] = useState(null); // { catId, oldName, newName }
 
-  // Load saved state once on mount
+    const isRemoteUpdate = useRef(false);
+  const hasLoadedInitial = useRef(false);
+
+  // 1. Écoute en temps réel Firestore (synchronisation + mode hors ligne)
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed.role) setRole(parsed.role);
-        if (parsed.spouseEmail) setSpouseEmail(parsed.spouseEmail);
-        if (Array.isArray(parsed.categories) && parsed.categories.length > 0) {
-          setCategories(parsed.categories);
-          setExpCatId(parsed.categories[0].id);
-          setExpSubName(parsed.categories[0].subcategories[0] || '');
+    const budgetDocRef = doc(db, 'foyer', 'budget_principal');
+
+    const unsubscribe = onSnapshot(budgetDocRef, (snapshot) => {
+      if (snapshot.exists()) {
+        const data = snapshot.data();
+        isRemoteUpdate.current = true;
+
+        if (data.role) setRole(data.role);
+        if (data.spouseEmail !== undefined) setSpouseEmail(data.spouseEmail);
+        if (Array.isArray(data.categories) && data.categories.length > 0) {
+          setCategories(data.categories);
+          setExpCatId((prev) => prev || data.categories[0].id);
+          setExpSubName((prev) => prev || data.categories[0].subcategories[0] || '');
         }
-        if (parsed.budgets && typeof parsed.budgets === 'object') setBudgets(parsed.budgets);
-        if (Array.isArray(parsed.expenses)) setExpenses(parsed.expenses);
-        if (Array.isArray(parsed.transfers)) setTransfers(parsed.transfers);
+        if (data.budgets && typeof data.budgets === 'object') setBudgets(data.budgets);
+        if (Array.isArray(data.expenses)) setExpenses(data.expenses);
+        if (Array.isArray(data.transfers)) setTransfers(data.transfers);
+
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        hasLoadedInitial.current = true;
+      } else {
+        // Si Firestore est encore vide, on importe vos données déjà enregistrées sur le téléphone
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed.role) setRole(parsed.role);
+            if (parsed.spouseEmail) setSpouseEmail(parsed.spouseEmail);
+            if (Array.isArray(parsed.categories) && parsed.categories.length > 0) {
+              setCategories(parsed.categories);
+            }
+            if (parsed.budgets) setBudgets(parsed.budgets);
+            if (Array.isArray(parsed.expenses)) setExpenses(parsed.expenses);
+            if (Array.isArray(parsed.transfers)) setTransfers(parsed.transfers);
+            setDoc(budgetDocRef, parsed, { merge: true });
+          }
+        } catch (e) {
+          console.error('Erreur migration locale:', e);
+        }
+        hasLoadedInitial.current = true;
       }
-    } catch (e) {
-      console.error('Error loading localStorage:', e);
-    }
+    });
+
+    return () => unsubscribe();
   }, []);
 
-  // Save state whenever data changes
+  // 2. Sauvegarde automatique vers Firestore (fonctionne même sans connexion internet)
   useEffect(() => {
+    if (!hasLoadedInitial.current) return;
+
+    if (isRemoteUpdate.current) {
+      isRemoteUpdate.current = false;
+      return;
+    }
+
+    const payload = {
+      role,
+      spouseEmail,
+      categories,
+      budgets,
+      expenses,
+      transfers,
+      updatedAt: new Date().toISOString(),
+    };
+
     try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ role, spouseEmail, categories, budgets, expenses, transfers })
-      );
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      const budgetDocRef = doc(db, 'foyer', 'budget_principal');
+      setDoc(budgetDocRef, payload, { merge: true }).catch((err) => {
+        console.error('Erreur synchronisation Firestore:', err);
+      });
     } catch (e) {
-      console.error('Error saving localStorage:', e);
+      console.error('Erreur sauvegarde:', e);
     }
   }, [role, spouseEmail, categories, budgets, expenses, transfers]);
-
-  const showToast = (msg, type = 'success') => {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 2800);
-  };
 
   const isEditor = role === 'mpanoratra';
   const monthKey = getMonthKey(selectedYear, selectedMonthIdx);
